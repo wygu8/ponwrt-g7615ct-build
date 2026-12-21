@@ -43,12 +43,25 @@ jobs:
           cat > .config <<'CFGEOF'
           CONFIG_TARGET_zx279132=y
           CONFIG_TARGET_zx279132_generic=y
+          CONFIG_TARGET_MULTI_PROFILE=y
           CONFIG_TARGET_DEVICE_zx279132_generic_DEVICE_zte_g7615-ct=y
           CFGEOF
           make defconfig
-          echo '--- 设备符号检查 ---'
-          grep -E 'CONFIG_TARGET_(DEVICE|PROFILE).*g7615' .config
-          grep -q 'DEVICE_zte_g7615-ct=y' .config || (echo 'ERROR: 设备符号未生效，停止编译' && exit 1)
+          echo '=== 当前 TARGET 相关符号 ==='
+          grep -E 'CONFIG_TARGET_(DEVICE|MULTI_PROFILE|PROFILE|BOARD|SUBTARGET)' .config || true
+          echo '=== build system 里可用的 g7615 设备符号 ==='
+          grep -n 'g7615' tmp/.config-target.in 2>/dev/null | head -20 || true
+
+      - name: Assert device symbol selected
+        working-directory: ponwrt
+        run: |
+          if grep -q 'CONFIG_TARGET_DEVICE_zx279132_generic_DEVICE_zte_g7615-ct=y' .config \
+             || grep -q 'CONFIG_TARGET_zx279132_generic_DEVICE_zte_g7615-ct=y' .config; then
+            echo 'OK: zte_g7615-ct 已选中'
+          else
+            echo 'ERROR: 设备符号未生效，终止编译（不浪费时间跑完整构建）'
+            exit 1
+          fi
 
       - name: Download sources
         working-directory: ponwrt
@@ -80,9 +93,9 @@ jobs:
           name: PonWrt zte_g7615-ct build-${{ github.run_number }}
           body: |
             自动编译产物
-            目标：ZTE ZXHN G7615 (CT) / ZX279132
-            配置：profile zte_g7615-ct，ImmortalWrt (PonWrt) 上游 commit 1b6c69f
-            产物：factory-ubi.bin（首次 BootWeb 刷入用）、sysupgrade.bin（日常升级）、initramfs .itb（内存救援）
+            目标设备：ZTE ZXHN G7615 (CT) / ZX279132 / 电信版
+            配置：profile zte_g7615-ct，PonWrt (ImmortalWrt) 上游 commit 1b6c69f
+            产物：factory-ubi.bin（首次经 BootWeb 刷入）、sysupgrade.bin（日常升级）、initramfs .itb（内存救援）
           files: |
             ponwrt/bin/targets/zx279132/generic/*.bin
             ponwrt/bin/targets/zx279132/generic/*.itb
