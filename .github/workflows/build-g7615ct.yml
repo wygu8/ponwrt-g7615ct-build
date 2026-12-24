@@ -1,8 +1,10 @@
 name: build-ponwrt-g7615-ct
 
+# 2026-12-25：去掉 push 自动触发。原因：该流水线编译的是 czghzh/immortalwrt-wen 树
+# （kernel 6.18、target zx279132），与设备上实际运行的 ZWRT（kernel 7.3、target zte/zx279133、
+# Syzygy 双 UBI）不是同一套，产物不可直接刷且每次 push 都会双重计费 Actions 分钟。
+# 保留为手动触发，需要时到 Actions 页点 Run workflow。
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -87,6 +89,7 @@ jobs:
             ponwrt/bin/targets/zx279132/generic/SHA256.txt
 
       - name: Publish release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
