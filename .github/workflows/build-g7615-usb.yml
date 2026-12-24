@@ -1,0 +1,166 @@
+name: build-g7615-ct-usb
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-g7615-usb.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/lib/node_modules
+          sudo apt-get -y clean
+          df -h /
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Checkout PonWrt source (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: czghzh/immortalwrt-wen
+          ref: 1b6c69f6375844ca2cf42c6a32ad1208d5383f78
+          path: ponwrt
+
+      - name: Feeds update and install
+        working-directory: ponwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure zte_g7615-ct
+        working-directory: ponwrt
+        run: |
+          cat > .config <<'CFGEOF'
+          CONFIG_TARGET_zx279132=y
+          CONFIG_TARGET_zx279132_generic=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_DEVICE_zx279132_generic_DEVICE_zte_g7615-ct=y
+          CFGEOF
+          make defconfig
+          grep -E 'CONFIG_TARGET_(DEVICE|MULTI_PROFILE|PROFILE|BOARD|SUBTARGET)' .config || true
+
+      - name: Enable USB network stack in kernel config
+        working-directory: ponwrt
+        run: |
+          set -e
+          TGT=$(grep -E '^CONFIG_TARGET_BOARD=' .config | sed 's/.*="\(.*\)"/\1/')
+          echo "board=$TGT"
+          mapfile -t CFGS < <(find target/linux/$TGT -maxdepth 2 -name 'config-*' -type f)
+          printf 'cfg files:\n%s\n' "${CFGS[@]}"
+          if [ ${#CFGS[@]} -eq 0 ]; then echo 'ERROR: 找不到 target 内核配置文件'; exit 1; fi
+          echo '=== PATCH BEFORE: USB 相关符号 ==='
+          grep -hE '^#?[ ]?CONFIG_USB' "${CFGS[@]}" | sort -u | head -100 || true
+          for f in "${CFGS[@]}"; do
+            sed -i -E '/^# ?CONFIG_USB([_A-Z]*)? is not set/d' "$f"
+            cat >> "$f" <<'KEOF'
+
+# --- USB second-WAN support (RNDIS / QMI / CDC-ECM / serial) ---
+CONFIG_USB=y
+CONFIG_USB_SUPPORT=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_ACM=m
+CONFIG_USB_NET_DRIVERS=m
+CONFIG_USB_USBNET=m
+CONFIG_USB_NET_CDCETHER=m
+CONFIG_USB_NET_CDC_NCM=m
+CONFIG_USB_NET_RNDIS_HOST=m
+CONFIG_USB_NET_CDC_MBIM=m
+CONFIG_USB_NET_QMI_WWAN=m
+CONFIG_USB_NET_HUAWEI_CDC_NCM=m
+CONFIG_USB_NET_ASIX=m
+CONFIG_USB_NET_RTL8152=m
+CONFIG_USB_IPHETH=m
+CONFIG_USB_SERIAL=m
+CONFIG_USB_SERIAL_WWAN=m
+CONFIG_USB_SERIAL_OPTION=m
+KEOF
+          done
+          make defconfig
+
+      - name: Select packages (USB net + tools)
+        working-directory: ponwrt
+        run: |
+          set -e
+          cat >> .config <<'PKGEOF'
+          CONFIG_PACKAGE_usbutils=y
+          CONFIG_PACKAGE_kmod-usb-core=y
+          CONFIG_PACKAGE_kmod-usb-net=y
+          CONFIG_PACKAGE_kmod-usb-net-rndis=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+          CONFIG_PACKAGE_kmod-usb-serial=y
+          CONFIG_PACKAGE_kmod-usb-serial-option=y
+          CONFIG_PACKAGE_kmod-usb-serial-wwan=y
+          CONFIG_PACKAGE_kmod-usb-acm=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          CONFIG_PACKAGE_ttyd=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_rtp2httpd=y
+          CONFIG_PACKAGE_luci-app-rtp2httpd=y
+          CONFIG_PACKAGE_tailscale=y
+          CONFIG_PACKAGE_luci-app-tailscale-community=y
+          CONFIG_PACKAGE_luci-app-openclash=y
+          CONFIG_PACKAGE_luci-compat=y
+          PKGEOF
+          make defconfig
+          echo '=== 关键符号 ==='
+          for s in kmod-usb-net kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-serial-option ttyd luci-app-ttyd rtp2httpd luci-app-rtp2httpd tailscale luci-app-tailscale-community kmod-tun luci-app-openclash kmod-nft-tproxy usbutils; do
+            if grep -q "^CONFIG_PACKAGE_$s=y" .config; then echo "OK   $s"; else echo "MISS $s"; fi
+          done
+          if ! grep -q '^CONFIG_PACKAGE_kmod-usb-net-rndis=y' .config; then
+            echo 'ERROR: rndis 内核模块未选中，终止（不浪费几小时跑完整编译）'
+            exit 1
+          fi
+
+      - name: Download sources
+        working-directory: ponwrt
+        run: make download -j$(nproc) -s
+
+      - name: Build firmware
+        working-directory: ponwrt
+        run: make -j$(nproc) || make -j1 V=s
+
+      - name: Collect artifacts
+        run: |
+          ls -lh ponwrt/bin/targets/zx279132/generic/
+          cd ponwrt/bin/targets/zx279132/generic
+          sha256sum *.bin *.itb > SHA256.txt 2>/dev/null || sha256sum *.bin > SHA256.txt
+          cat SHA256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g7615-ct-usb
+          path: |
+            ponwrt/bin/targets/zx279132/generic/*.bin
+            ponwrt/bin/targets/zx279132/generic/*.itb
+            ponwrt/bin/targets/zx279132/generic/SHA256.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: usb-${{ github.run_number }}
+          name: G7615-ct USB 第二路上网 build-${{ github.run_number }}
+          body: |
+            在上游 commit 1b6c69f 基础上，额外启用 USB 主机 + USB 网卡驱动（RNDIS/QMI/CDC-ECM/NCM/MBIM/串口）。
+            组件：ttyd、rtp2httpd、Tailscale、OpenClash、usbutils。
+            产物：sysupgrade.bin 用于日常升级；factory-ubi.bin 仅首次经 BootWeb 刷入。
+          files: |
+            ponwrt/bin/targets/zx279132/generic/*.bin
+            ponwrt/bin/targets/zx279132/generic/*.itb
+            ponwrt/bin/targets/zx279132/generic/SHA256.txt
