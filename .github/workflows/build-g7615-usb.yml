@@ -1,8 +1,10 @@
-name: Build ZWRT G7615 (USB RNDIS + tools)
+name: Build ZWRT G7615 (USB RNDIS only)
 
-# 基线必须是 fxfall/ZWRT（设备当前固件的同一棵树，内核 7.3 / target zte/zx279133），
-# 否则 DTS 分区表与运行中的 Syzygy dual-UBI 布局不一致，刷了有变砖风险。
-# 本流水线只做三件事：打开 kernel 的 usbnet/rndis、加六个组件、出一份 sysupgrade。
+# 基线：fxfall/ZWRT（与设备当前固件同树，内核 7.3 / target zte/zx279133 / Syzygy 双 UBI）
+# 策略调整（2026-12-25）：上一版把 tailscale/openclash/rtp2httpd 也编进镜像，
+# 结果拉进了 rust 主机工具链，挂在 “ERROR: package/feeds/packages/rust [host] failed to build”。
+# 本版只编“必须在固件里”的东西：USB 网卡驱动（usbnet/rndis/qmi…）。
+# 其余四件是纯用户态程序，刷完用 apk/静态二进制补，不再让 rust 卡住整个固件。
 
 on:
   workflow_dispatch:
@@ -59,7 +61,7 @@ jobs:
           EOF
           make defconfig
 
-      - name: 加包（USB 上网 + 六个组件）
+      - name: 加包（仅 USB 上网所需）
         working-directory: zwrt
         run: |
           cat >> .config <<'EOF'
@@ -78,18 +80,10 @@ jobs:
           CONFIG_PACKAGE_comgt=y
           CONFIG_PACKAGE_kmod-tun=y
           CONFIG_PACKAGE_kmod-nft-tproxy=y
-          CONFIG_PACKAGE_ttyd=y
-          CONFIG_PACKAGE_luci-app-ttyd=y
-          CONFIG_PACKAGE_rtp2httpd=y
-          CONFIG_PACKAGE_luci-app-rtp2httpd=y
-          CONFIG_PACKAGE_tailscale=y
-          CONFIG_PACKAGE_luci-app-tailscale-community=y
-          CONFIG_PACKAGE_luci-app-openclash=y
-          CONFIG_PACKAGE_luci-compat=y
-          CONFIG_PACKAGE_curl=y
-          CONFIG_PACKAGE_wget-ssl=y
           EOF
           make defconfig
+          echo '=== 选了 rust/golang/ruby 就说明又拉进重型工具链了 ==='
+          grep -iE '^CONFIG_PACKAGE_(rust|golang|ruby)' .config || echo 'NONE'
 
       - name: 打补丁：打开内核 usbnet/rndis
         working-directory: zwrt
@@ -130,14 +124,13 @@ jobs:
           PY
           grep -n 'USB_USBNET\|RNDIS_HOST\|USB_NET_DRIVERS' target/linux/zte/zx279133/config-7.3
 
-      - name: 断言（缺任一项直接失败，避免白等三小时）
+      - name: 断言（缺任一项直接失败）
         working-directory: zwrt
         run: |
           grep -q '^CONFIG_USB_USBNET=m' target/linux/zte/zx279133/config-7.3 || { echo 'FAIL: USB_USBNET 未打开'; exit 1; }
           grep -q '^CONFIG_USB_NET_RNDIS_HOST=m' target/linux/zte/zx279133/config-7.3 || { echo 'FAIL: RNDIS_HOST 未打开'; exit 1; }
           grep -q '^CONFIG_PACKAGE_kmod-usb-net-rndis=y' .config || { echo 'FAIL: kmod-usb-net-rndis 未选中'; exit 1; }
           grep -q '^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_zte_g7615=y' .config || { echo 'FAIL: 目标机型不对'; exit 1; }
-          sort -u target/linux/zte/zx279133/config-7.3 | wc -l
           echo OK
 
       - name: 下载源码包
@@ -156,9 +149,10 @@ jobs:
         run: |
           cd bin/targets/zte/zx279133/
           ls -l
-          sha256sum *sysupgrade* * 2>/dev/null | sort -u
+          sha256sum *sysupgrade* 2>/dev/null
 
       - name: 上传产物
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: zwrt-g7615-usb
@@ -166,12 +160,19 @@ jobs:
             zwrt/bin/targets/zte/zx279133/*
           if-no-files-found: error
 
-      - name: 失败时留日志
+      - name: 失败时只报关键错误行
+        if: failure()
+        working-directory: zwrt
+        run: |
+          echo '===== 关键报错（最多 30 行）====='
+          grep -nE 'ERROR:|Error [0-9]|failed to build|No rule to make' build.log | tail -30 || echo 'build.log 无匹配'
+          echo '===== rust 依赖检查 ====='
+          grep -iE '^CONFIG_PACKAGE_(rust|golang|ruby)' .config || echo 'NONE'
+
+      - name: 失败时上传日志
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: |
-            zwrt/build.log
-            zwrt/logs/
+          path: zwrt/build.log
           if-no-files-found: ignore
